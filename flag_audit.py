@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""flag_audit.py — find feature-flag references in a codebase and age them.
+
+Scans a directory tree for common feature-flag call patterns, reports each
+flag name with the files that reference it, and flags names that look stale
+(no reference found outside the flag definition file, or a TODO/expiry marker
+whose date has passed).
+
+Usage:
+    python3 flag_audit.py ./src
+    python3 flag_audit.py ./src --json
+    python3 flag_audit.py ./src --patterns "flags.is_enabled,feature_flag"
+
+No dependencies beyond the Python 3 standard library.
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections import defaultdict
+from datetime import date
+
+DEFAULT_PATTERNS = [
+    r"is_enabled\(\s*['\"]([\w.\-]+)['\"]",
+    r"feature_flag\(\s*['\"]([\w.\-]+)['\"]",
+    r"flags\.get\(\s*['\"]([\w.\-]+)['\"]",
+    r"variation\(\s*['\"]([\w.\-]+)['\"]",
+    r"getFlag\(\s*['\"]([\w.\-]+)['\"]",
+]
+
+EXPIRY_RE = re.compile(r"(?:expiry|expires|remove[- ]by|sunset)\s*[:=]?\s*(\d{4}-\d{2}-\d{2})", re.I)
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+TEXT_EXTS = {".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".rb", ".go", ".php", ".cs", ".md", ".txt", ".yaml", ".yml", ".json"}
+
+
+def iter_files(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            if os.path.splitext(name)[1].lower() in TEXT_EXTS:
+                yield os.path.join(dirpath, name)
+
+
+def audit(root, patterns):
+    compiled = [re.compile(p) for p in patterns]
+    refs = defaultdict(set)
+    expiries = {}
+    for path in iter_files(root):
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                for lineno, line in enumerate(fh, 1):
+                    for rx in compiled:
+                        for m in rx.finditer(line):
+                            refs[m.group(1)].add(f"{path}:{lineno}")
+                    em = EXPIRY_RE.search(line)
+                    if em:
+                        expiries.setdefault(path, []).append(em.group(1))
+        except OSError:
+            continue
+    today = date.today().isoformat()
+    report = []
+    for flag in sorted(refs):
+        locations = sorted(refs[flag])
+        report.append({
+            "flag": flag,
+            "references": len(locations),
+            "locations": locations[:20],
+            "single_reference": len(locations) == 1,
+        })
+    expired = {p: [d for d in ds if d < today] for p, ds in expiries.items()}
+    expired = {p: ds for p, ds in expired.items() if ds}
+    return {"flags": report, "expired_markers": expired, "total_flags": len(report)}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Audit feature-flag references in a codebase.")
+    ap.add_argument("root", nargs="?", default=".", help="Directory to scan (default: current directory)")
+    ap.add_argument("--json", action="store_true", help="Emit JSON instead of text")
+    ap.add_argument("--patterns", help="Comma-separated regex patterns with one capture group for the flag name")
+    args = ap.parse_args()
+    patterns = args.patterns.split(",") if args.patterns else DEFAULT_PATTERNS
+    result = audit(args.root, patterns)
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+    print(f"Feature flags found: {result['total_flags']}")
+    for item in result["flags"]:
+        note = "  <- single reference, check if dead" if item["single_reference"] else ""
+        print(f"- {item['flag']}: {item['references']} reference(s){note}")
+        for loc in item["locations"][:5]:
+            print(f"    {loc}")
+    if result["expired_markers"]:
+        print("\nExpired expiry markers (removal date has passed):")
+        for path, ds in result["expired_markers"].items():
+            print(f"- {path}: {', '.join(ds)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
