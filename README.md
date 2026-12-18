@@ -72,3 +72,16 @@ Run the audit and start with the flags it marks single-reference; check each one
 MIT. Use it, fork it, wire it into CI.
 
 Disclosure: I work with Triazine Software.
+
+
+## Changelog
+
+### v0.2 — 2026-12-18
+- Added `--fail-on-expired`: exits with code 1 when any feature-flag expiry marker (expiry / expires / remove-by / sunset) has a date in the past, so the audit can gate a CI pipeline instead of only printing a report. Works in both text and `--json` modes.
+- Added `test_flag_audit.py`: 8 unit tests covering flag detection, single-reference flags, expired vs future markers, vendored-directory skipping, and the CLI exit codes. Run with `python3 -m unittest test_flag_audit -v`.
+
+Example CI usage:
+
+```bash
+python3 flag_audit.py ./src --fail-on-expired
+```
