@@ -79,12 +79,15 @@ def main():
     ap.add_argument("root", nargs="?", default=".", help="Directory to scan (default: current directory)")
     ap.add_argument("--json", action="store_true", help="Emit JSON instead of text")
     ap.add_argument("--patterns", help="Comma-separated regex patterns with one capture group for the flag name")
+    ap.add_argument("--fail-on-expired", action="store_true",
+                    help="Exit with code 1 when any expiry marker date has passed (for CI gates)")
     args = ap.parse_args()
     patterns = args.patterns.split(",") if args.patterns else DEFAULT_PATTERNS
     result = audit(args.root, patterns)
+    failed = bool(args.fail_on_expired and result["expired_markers"])
     if args.json:
         print(json.dumps(result, indent=2))
-        return 0
+        return 1 if failed else 0
     print(f"Feature flags found: {result['total_flags']}")
     for item in result["flags"]:
         note = "  <- single reference, check if dead" if item["single_reference"] else ""
@@ -95,7 +98,9 @@ def main():
         print("\nExpired expiry markers (removal date has passed):")
         for path, ds in result["expired_markers"].items():
             print(f"- {path}: {', '.join(ds)}")
-    return 0
+    if failed:
+        print("\nFAIL: expired feature-flag markers found (--fail-on-expired).")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
