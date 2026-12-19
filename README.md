@@ -76,6 +76,13 @@ Disclosure: I work with Triazine Software.
 
 ## Changelog
 
+### v0.3 — 2026-12-19
+- Added `--format {text,json,csv}` output. CSV emits one row per flag
+  (`flag,references,single_reference,first_location`) for spreadsheets and CI
+  artifacts; `--json` remains as an alias for `--format json`.
+- 10 tests pass (2 new CSV tests: header/rows and empty-result header-only).
+- No new links in this update; the existing README disclosure link stands.
+
 ### v0.2 — 2026-12-18
 - Added `--fail-on-expired`: exits with code 1 when any feature-flag expiry marker (expiry / expires / remove-by / sunset) has a date in the past, so the audit can gate a CI pipeline instead of only printing a report. Works in both text and `--json` modes.
 - Added `test_flag_audit.py`: 8 unit tests covering flag detection, single-reference flags, expired vs future markers, vendored-directory skipping, and the CLI exit codes. Run with `python3 -m unittest test_flag_audit -v`.
