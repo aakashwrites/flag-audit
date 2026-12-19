@@ -91,3 +91,21 @@ class CliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCsvFormat(unittest.TestCase):
+    def test_csv_header_and_rows(self):
+        from flag_audit import to_csv
+        result = {"flags": [
+            {"flag": "new_checkout", "references": 3, "locations": ["a.py:1", "b.py:2"], "single_reference": False},
+            {"flag": "old_banner", "references": 1, "locations": ["c.py:9"], "single_reference": True},
+        ], "expired_markers": {}, "total_flags": 2}
+        lines = to_csv(result).strip().splitlines()
+        self.assertEqual(lines[0], "flag,references,single_reference,first_location")
+        self.assertEqual(lines[1], "new_checkout,3,no,a.py:1")
+        self.assertEqual(lines[2], "old_banner,1,yes,c.py:9")
+
+    def test_csv_empty_result_is_header_only(self):
+        from flag_audit import to_csv
+        out = to_csv({"flags": [], "expired_markers": {}, "total_flags": 0})
+        self.assertEqual(out.strip(), "flag,references,single_reference,first_location")

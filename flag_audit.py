@@ -8,13 +8,16 @@ whose date has passed).
 
 Usage:
     python3 flag_audit.py ./src
-    python3 flag_audit.py ./src --json
+    python3 flag_audit.py ./src --format json
+    python3 flag_audit.py ./src --format csv > flags.csv
     python3 flag_audit.py ./src --patterns "flags.is_enabled,feature_flag"
 
 No dependencies beyond the Python 3 standard library.
 """
 
 import argparse
+import csv
+import io
 import json
 import os
 import re
@@ -74,10 +77,27 @@ def audit(root, patterns):
     return {"flags": report, "expired_markers": expired, "total_flags": len(report)}
 
 
+def to_csv(result):
+    """Render the audit result as CSV: one row per flag, for spreadsheets and CI artifacts."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["flag", "references", "single_reference", "first_location"])
+    for item in result["flags"]:
+        writer.writerow([
+            item["flag"],
+            item["references"],
+            "yes" if item["single_reference"] else "no",
+            item["locations"][0] if item["locations"] else "",
+        ])
+    return buf.getvalue()
+
+
 def main():
     ap = argparse.ArgumentParser(description="Audit feature-flag references in a codebase.")
     ap.add_argument("root", nargs="?", default=".", help="Directory to scan (default: current directory)")
-    ap.add_argument("--json", action="store_true", help="Emit JSON instead of text")
+    ap.add_argument("--format", choices=["text", "json", "csv"], default="text",
+                    help="Output format: text (default), json, or csv (one row per flag)")
+    ap.add_argument("--json", action="store_true", help="Emit JSON instead of text (alias for --format json)")
     ap.add_argument("--patterns", help="Comma-separated regex patterns with one capture group for the flag name")
     ap.add_argument("--fail-on-expired", action="store_true",
                     help="Exit with code 1 when any expiry marker date has passed (for CI gates)")
@@ -85,8 +105,12 @@ def main():
     patterns = args.patterns.split(",") if args.patterns else DEFAULT_PATTERNS
     result = audit(args.root, patterns)
     failed = bool(args.fail_on_expired and result["expired_markers"])
-    if args.json:
+    fmt = "json" if args.json else args.format
+    if fmt == "json":
         print(json.dumps(result, indent=2))
+        return 1 if failed else 0
+    if fmt == "csv":
+        print(to_csv(result), end="")
         return 1 if failed else 0
     print(f"Feature flags found: {result['total_flags']}")
     for item in result["flags"]:
