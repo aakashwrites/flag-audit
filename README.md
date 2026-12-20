@@ -25,6 +25,8 @@ python3 flag_audit.py ./src
 # JSON output for CI
 python3 flag_audit.py ./src --json
 
+python3 flag_audit.py ./src --min-references 2  # report only flags referenced at least N times (default 0 reports every flag)
+
 # Custom call patterns (comma-separated regexes, one capture group each)
 python3 flag_audit.py ./src --patterns "toggle\(\s*['\"]([\w.\-]+)['\"]"
 ```
@@ -73,8 +75,12 @@ MIT. Use it, fork it, wire it into CI.
 
 Disclosure: I work with Triazine Software.
 
-
 ## Changelog
+
+### v0.4 — 2026-12-20
+- Added `--min-references N`: report only flags referenced at least N times, so a cleanup pass can start from the widely-used flags (or, with a high N, prove nothing is widely used). Works in text, JSON and CSV output; JSON now echoes `min_references` so artifacts record the filter that produced them. `N=0` (the default) reports every flag found, and a flag with exactly N references is included. The filter trims the flags list only — expired expiry markers are still reported, so `--fail-on-expired` keeps gating even when the flag itself is filtered out. Negative N is rejected.
+- 22 tests pass (12 new: N=0/N=1 report-all, single-reference exclusion, exact-boundary inclusion, above-max empty result, missing-flag absence, negative rejection, expiry-gate independence, and CLI text/JSON/CSV/error behaviour).
+- No new links in this update; the existing README disclosure link stands.
 
 ### v0.3 — 2026-12-19
 - Added `--format {text,json,csv}` output. CSV emits one row per flag
