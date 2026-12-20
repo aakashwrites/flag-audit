@@ -109,3 +109,107 @@ class TestCsvFormat(unittest.TestCase):
         from flag_audit import to_csv
         out = to_csv({"flags": [], "expired_markers": {}, "total_flags": 0})
         self.assertEqual(out.strip(), "flag,references,single_reference,first_location")
+
+
+class MinReferencesTests(unittest.TestCase):
+    """v0.4: --min-references N reports only flags referenced at least N times."""
+
+    def tree(self):
+        # hot: 3 references, warm: 2, cold: 1
+        return make_tree({
+            "a.py": "is_enabled('hot')\nis_enabled('warm')\nis_enabled('cold')\n",
+            "b.py": "feature_flag('hot')\nfeature_flag('warm')\n",
+            "c.py": "flags.get('hot')\n",
+        })
+
+    def names(self, result):
+        return {f["flag"] for f in result["flags"]}
+
+    def test_min_zero_reports_all(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS, min_references=0)
+        self.assertEqual(self.names(result), {"hot", "warm", "cold"})
+        self.assertEqual(result["total_flags"], 3)
+        self.assertEqual(result["min_references"], 0)
+
+    def test_min_one_reports_all(self):
+        # Every reported flag has >= 1 reference by construction, so 1 == 0.
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS, min_references=1)
+        self.assertEqual(self.names(result), {"hot", "warm", "cold"})
+
+    def test_min_two_excludes_single_reference(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS, min_references=2)
+        self.assertEqual(self.names(result), {"hot", "warm"})
+        self.assertEqual(result["total_flags"], 2)
+
+    def test_exact_boundary_is_included(self):
+        # warm has exactly 2 references; >= N must include it, N+1 must not.
+        at = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS, min_references=2)
+        self.assertIn("warm", self.names(at))
+        above = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS, min_references=3)
+        self.assertEqual(self.names(above), {"hot"})
+
+    def test_min_above_max_returns_empty(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS, min_references=99)
+        self.assertEqual(result["flags"], [])
+        self.assertEqual(result["total_flags"], 0)
+
+    def test_missing_flag_not_reported(self):
+        # A flag name with no references anywhere is simply absent, filtered or not.
+        root = make_tree({"app.py": "is_enabled('present')\n"})
+        for n in (0, 1, 5):
+            result = flag_audit.audit(root, flag_audit.DEFAULT_PATTERNS, min_references=n)
+            self.assertNotIn("absent-flag", self.names(result))
+        empty = flag_audit.audit(make_tree({"app.py": "x = 1\n"}),
+                                 flag_audit.DEFAULT_PATTERNS, min_references=2)
+        self.assertEqual(empty["flags"], [])
+        self.assertEqual(empty["total_flags"], 0)
+
+    def test_negative_min_references_rejected(self):
+        with self.assertRaises(ValueError):
+            flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS, min_references=-1)
+
+    def test_filter_does_not_hide_expired_markers(self):
+        # The filter trims the flags list only; the expiry gate must still see
+        # markers belonging to flags the filter removed.
+        root = make_tree({"flags.py": "# expiry: 2020-01-01\nis_enabled('cold')\n"})
+        result = flag_audit.audit(root, flag_audit.DEFAULT_PATTERNS, min_references=5)
+        self.assertEqual(result["flags"], [])
+        self.assertTrue(result["expired_markers"])
+
+    def test_cli_min_references_text(self):
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, self.tree(), "--min-references", "2"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("Feature flags found: 2 (min-references=2)", proc.stdout)
+        self.assertIn("hot", proc.stdout)
+        self.assertNotIn("cold", proc.stdout)
+
+    def test_cli_min_references_json_and_csv(self):
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, self.tree(), "--min-references", "3", "--format", "json"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn('"total_flags": 1', proc.stdout)
+        self.assertIn('"min_references": 3', proc.stdout)
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, self.tree(), "--min-references", "2", "--format", "csv"],
+            capture_output=True, text=True)
+        lines = proc.stdout.strip().splitlines()
+        self.assertEqual(len(lines), 3)  # header + hot + warm
+        self.assertTrue(any(line.startswith("hot,3,") for line in lines))
+
+    def test_cli_negative_min_references_errors(self):
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, self.tree(), "--min-references", "-1"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--min-references must be >= 0", proc.stderr)
+
+    def test_cli_filter_keeps_fail_on_expired_gate(self):
+        root = make_tree({"flags.py": "# sunset: 2021-06-30\nis_enabled('gone')\n"})
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, root, "--min-references", "5", "--fail-on-expired"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL", proc.stdout)

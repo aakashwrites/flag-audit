@@ -11,6 +11,7 @@ Usage:
     python3 flag_audit.py ./src --format json
     python3 flag_audit.py ./src --format csv > flags.csv
     python3 flag_audit.py ./src --patterns "flags.is_enabled,feature_flag"
+    python3 flag_audit.py ./src --min-references 3
 
 No dependencies beyond the Python 3 standard library.
 """
@@ -46,7 +47,17 @@ def iter_files(root):
                 yield os.path.join(dirpath, name)
 
 
-def audit(root, patterns):
+def audit(root, patterns, min_references=0):
+    """Scan root and report flags referenced at least min_references times.
+
+    min_references=0 (the default) reports every flag found: a flag only
+    enters the report when it has at least one reference, so 0 and 1 behave
+    identically. The filter applies to the flags list (and total_flags)
+    only; expired_markers is computed independently, so --fail-on-expired
+    still gates on expiry markers even for flags the filter hides.
+    """
+    if min_references < 0:
+        raise ValueError("min_references must be >= 0")
     compiled = [re.compile(p) for p in patterns]
     refs = defaultdict(set)
     expiries = {}
@@ -66,6 +77,8 @@ def audit(root, patterns):
     report = []
     for flag in sorted(refs):
         locations = sorted(refs[flag])
+        if len(locations) < min_references:
+            continue
         report.append({
             "flag": flag,
             "references": len(locations),
@@ -74,7 +87,8 @@ def audit(root, patterns):
         })
     expired = {p: [d for d in ds if d < today] for p, ds in expiries.items()}
     expired = {p: ds for p, ds in expired.items() if ds}
-    return {"flags": report, "expired_markers": expired, "total_flags": len(report)}
+    return {"flags": report, "expired_markers": expired,
+            "total_flags": len(report), "min_references": min_references}
 
 
 def to_csv(result):
@@ -101,9 +115,13 @@ def main():
     ap.add_argument("--patterns", help="Comma-separated regex patterns with one capture group for the flag name")
     ap.add_argument("--fail-on-expired", action="store_true",
                     help="Exit with code 1 when any expiry marker date has passed (for CI gates)")
+    ap.add_argument("--min-references", type=int, default=0, metavar="N",
+                    help="Only report flags referenced at least N times (default: 0, report all)")
     args = ap.parse_args()
+    if args.min_references < 0:
+        ap.error("--min-references must be >= 0")
     patterns = args.patterns.split(",") if args.patterns else DEFAULT_PATTERNS
-    result = audit(args.root, patterns)
+    result = audit(args.root, patterns, min_references=args.min_references)
     failed = bool(args.fail_on_expired and result["expired_markers"])
     fmt = "json" if args.json else args.format
     if fmt == "json":
@@ -112,7 +130,8 @@ def main():
     if fmt == "csv":
         print(to_csv(result), end="")
         return 1 if failed else 0
-    print(f"Feature flags found: {result['total_flags']}")
+    suffix = f" (min-references={args.min_references})" if args.min_references > 0 else ""
+    print(f"Feature flags found: {result['total_flags']}{suffix}")
     for item in result["flags"]:
         note = "  <- single reference, check if dead" if item["single_reference"] else ""
         print(f"- {item['flag']}: {item['references']} reference(s){note}")
