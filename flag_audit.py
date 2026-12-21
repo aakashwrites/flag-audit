@@ -12,12 +12,20 @@ Usage:
     python3 flag_audit.py ./src --format csv > flags.csv
     python3 flag_audit.py ./src --patterns "flags.is_enabled,feature_flag"
     python3 flag_audit.py ./src --min-references 3
+    python3 flag_audit.py ./src --exclude "tests/*" --exclude "*/fixtures/*"
+
+--exclude takes glob patterns matched against each file's path relative to
+the scan root (repeat the flag for several patterns). Excluded files are
+skipped entirely: their flag references do not count and their expiry
+markers do not gate --fail-on-expired. Use it to keep test fixtures and
+vendored code from inflating reference counts.
 
 No dependencies beyond the Python 3 standard library.
 """
 
 import argparse
 import csv
+import fnmatch
 import io
 import json
 import os
@@ -47,7 +55,23 @@ def iter_files(root):
                 yield os.path.join(dirpath, name)
 
 
-def audit(root, patterns, min_references=0):
+def _excluded(path, root, exclude):
+    """True when path (relative to root) matches any exclude glob.
+
+    Patterns match the relative path with forward slashes, so "tests/*"
+    excludes a top-level tests directory and "*/fixtures/*" excludes a
+    fixtures directory at any depth. A pattern without a slash also
+    matches the bare filename at any depth (e.g. "*.snap").
+    """
+    if not exclude:
+        return False
+    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    name = os.path.basename(path)
+    return any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat)
+               for pat in exclude)
+
+
+def audit(root, patterns, min_references=0, exclude=()):
     """Scan root and report flags referenced at least min_references times.
 
     min_references=0 (the default) reports every flag found: a flag only
@@ -55,6 +79,11 @@ def audit(root, patterns, min_references=0):
     identically. The filter applies to the flags list (and total_flags)
     only; expired_markers is computed independently, so --fail-on-expired
     still gates on expiry markers even for flags the filter hides.
+
+    exclude is a sequence of glob patterns (see _excluded). Excluded files
+    are skipped entirely: neither their references nor their expiry
+    markers are counted, unlike min_references which hides flags but
+    keeps the expiry gate.
     """
     if min_references < 0:
         raise ValueError("min_references must be >= 0")
@@ -62,6 +91,8 @@ def audit(root, patterns, min_references=0):
     refs = defaultdict(set)
     expiries = {}
     for path in iter_files(root):
+        if _excluded(path, root, exclude):
+            continue
         try:
             with open(path, encoding="utf-8", errors="ignore") as fh:
                 for lineno, line in enumerate(fh, 1):
@@ -88,7 +119,8 @@ def audit(root, patterns, min_references=0):
     expired = {p: [d for d in ds if d < today] for p, ds in expiries.items()}
     expired = {p: ds for p, ds in expired.items() if ds}
     return {"flags": report, "expired_markers": expired,
-            "total_flags": len(report), "min_references": min_references}
+            "total_flags": len(report), "min_references": min_references,
+            "exclude": list(exclude)}
 
 
 def to_csv(result):
@@ -117,11 +149,15 @@ def main():
                     help="Exit with code 1 when any expiry marker date has passed (for CI gates)")
     ap.add_argument("--min-references", type=int, default=0, metavar="N",
                     help="Only report flags referenced at least N times (default: 0, report all)")
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                    help="Skip files whose path relative to the scan root matches GLOB "
+                         "(repeatable, e.g. --exclude 'tests/*')")
     args = ap.parse_args()
     if args.min_references < 0:
         ap.error("--min-references must be >= 0")
     patterns = args.patterns.split(",") if args.patterns else DEFAULT_PATTERNS
-    result = audit(args.root, patterns, min_references=args.min_references)
+    result = audit(args.root, patterns, min_references=args.min_references,
+                   exclude=args.exclude)
     failed = bool(args.fail_on_expired and result["expired_markers"])
     fmt = "json" if args.json else args.format
     if fmt == "json":

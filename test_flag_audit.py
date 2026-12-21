@@ -213,3 +213,63 @@ class MinReferencesTests(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("FAIL", proc.stdout)
+
+
+class ExcludeTests(unittest.TestCase):
+    def tree(self):
+        return make_tree({
+            "app.py": "is_enabled('checkout-v2')\n",
+            "tests/test_app.py": "is_enabled('checkout-v2')\nis_enabled('test-only-flag')\n",
+            "pkg/fixtures/data.py": "is_enabled('fixture-flag')\n",
+        })
+
+    def names(self, result):
+        return {f["flag"] for f in result["flags"]}
+
+    def test_no_exclude_counts_everything(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS)
+        self.assertEqual(self.names(result), {"checkout-v2", "test-only-flag", "fixture-flag"})
+        self.assertEqual(result["exclude"], [])
+
+    def test_exclude_directory_glob(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  exclude=["tests/*"])
+        self.assertEqual(self.names(result), {"checkout-v2", "fixture-flag"})
+        checkout = next(f for f in result["flags"] if f["flag"] == "checkout-v2")
+        self.assertEqual(checkout["references"], 1)
+
+    def test_exclude_nested_glob_and_filename_glob(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  exclude=["*/fixtures/*", "test_*.py"])
+        self.assertEqual(self.names(result), {"checkout-v2"})
+
+    def test_exclude_also_skips_expiry_markers(self):
+        root = make_tree({
+            "app.py": "is_enabled('live')\n",
+            "tests/old.py": "# expiry: 2020-01-01\nis_enabled('dead')\n",
+        })
+        kept = flag_audit.audit(root, flag_audit.DEFAULT_PATTERNS)
+        self.assertTrue(kept["expired_markers"])
+        skipped = flag_audit.audit(root, flag_audit.DEFAULT_PATTERNS, exclude=["tests/*"])
+        self.assertEqual(skipped["expired_markers"], {})
+        self.assertEqual(self.names(skipped), {"live"})
+
+    def test_cli_exclude_repeatable(self):
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, self.tree(),
+             "--exclude", "tests/*", "--exclude", "*/fixtures/*", "--format", "json"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn('"total_flags": 1', proc.stdout)
+        self.assertIn('"tests/*"', proc.stdout)
+
+    def test_cli_exclude_disarms_fail_on_expired(self):
+        root = make_tree({
+            "app.py": "is_enabled('live')\n",
+            "tests/old.py": "# sunset: 2021-06-30\nis_enabled('dead')\n",
+        })
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, root, "--exclude", "tests/*", "--fail-on-expired"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn("FAIL", proc.stdout)
