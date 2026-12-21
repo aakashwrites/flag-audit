@@ -98,3 +98,18 @@ Example CI usage:
 ```bash
 python3 flag_audit.py ./src --fail-on-expired
 ```
+### v0.5 — `--exclude` globs
+
+Skip test fixtures and vendored code so they stop inflating reference
+counts:
+
+```bash
+python3 flag_audit.py ./src --exclude "tests/*" --exclude "*/fixtures/*"
+```
+
+Patterns match each file's path relative to the scan root; a pattern
+without a slash also matches the bare filename at any depth. Excluded
+files are skipped entirely — unlike `--min-references`, their expiry
+markers no longer gate `--fail-on-expired` either. 28 tests pass
+(6 new for exclude matching, expiry interaction, and the CLI).
+
