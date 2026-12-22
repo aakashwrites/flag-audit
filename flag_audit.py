@@ -14,6 +14,12 @@ Usage:
     python3 flag_audit.py ./src --min-references 3
     python3 flag_audit.py ./src --exclude "tests/*" --exclude "*/fixtures/*"
 
+--format json emits a stable machine-readable report (schema_version 1):
+each flag with its full reference count and up to 20 locations, plus
+expired_markers, a summary block, and the filters that were applied
+(min_references / exclude), so CI jobs can diff or gate on it safely.
+--json is kept as an alias.
+
 --exclude takes glob patterns matched against each file's path relative to
 the scan root (repeat the flag for several patterns). Excluded files are
 skipped entirely: their flag references do not count and their expiry
@@ -123,6 +129,42 @@ def audit(root, patterns, min_references=0, exclude=()):
             "exclude": list(exclude)}
 
 
+def to_json(result):
+    """Render the audit result as stable JSON (schema_version 1).
+
+    The top-level keys from earlier versions (flags, expired_markers,
+    total_flags, min_references, exclude) are kept unchanged for
+    backwards compatibility. v0.6 adds schema_version, a summary block
+    (total reference count, single-reference flag count, expired-marker
+    file count) and a filters block echoing the min_references/exclude
+    filters the report was produced under, so a stored JSON artifact
+    says how it was filtered. Flags stay sorted by name; each flag's
+    "references" is the full count even though "locations" is capped
+    at 20 entries.
+    """
+    flags = result["flags"]
+    payload = {
+        "schema_version": 1,
+        "flags": flags,
+        "expired_markers": {path: result["expired_markers"][path]
+                            for path in sorted(result["expired_markers"])},
+        "total_flags": result["total_flags"],
+        "min_references": result["min_references"],
+        "exclude": list(result["exclude"]),
+        "summary": {
+            "total_flags": result["total_flags"],
+            "total_references": sum(f["references"] for f in flags),
+            "single_reference_flags": sum(1 for f in flags if f["single_reference"]),
+            "expired_marker_files": len(result["expired_markers"]),
+        },
+        "filters": {
+            "min_references": result["min_references"],
+            "exclude": list(result["exclude"]),
+        },
+    }
+    return json.dumps(payload, indent=2)
+
+
 def to_csv(result):
     """Render the audit result as CSV: one row per flag, for spreadsheets and CI artifacts."""
     buf = io.StringIO()
@@ -161,7 +203,7 @@ def main():
     failed = bool(args.fail_on_expired and result["expired_markers"])
     fmt = "json" if args.json else args.format
     if fmt == "json":
-        print(json.dumps(result, indent=2))
+        print(to_json(result))
         return 1 if failed else 0
     if fmt == "csv":
         print(to_csv(result), end="")

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for flag_audit.py. Run: python3 -m unittest test_flag_audit -v"""
 
+import json
 import os
 import subprocess
 import sys
@@ -273,3 +274,92 @@ class ExcludeTests(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn("FAIL", proc.stdout)
+
+
+class JsonFormatTests(unittest.TestCase):
+    """v0.6: stable --format json schema (schema_version 1).
+
+    JSON output existed before, but as an undocumented dump of the
+    internal dict. These tests pin the documented contract: flag list
+    with full reference counts, summary, applied filters, and the
+    existing --min-references / --exclude / --fail-on-expired behaviour.
+    """
+
+    def tree(self):
+        # hot: 3 references, warm: 2, cold: 1, plus a test-only flag
+        return make_tree({
+            "a.py": "is_enabled('hot')\nis_enabled('warm')\nis_enabled('cold')\n",
+            "b.py": "feature_flag('hot')\nfeature_flag('warm')\n",
+            "c.py": "flags.get('hot')\n",
+            "tests/test_a.py": "is_enabled('test-only')\n",
+        })
+
+    def run_json(self, root, *extra):
+        proc = subprocess.run(
+            [sys.executable, SCRIPT, root, "--format", "json", *extra],
+            capture_output=True, text=True)
+        return proc, json.loads(proc.stdout) if proc.stdout.strip() else None
+
+    def test_json_schema_and_reference_counts(self):
+        proc, data = self.run_json(self.tree())
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["total_flags"], 4)
+        counts = {f["flag"]: f["references"] for f in data["flags"]}
+        self.assertEqual(counts, {"hot": 3, "warm": 2, "cold": 1, "test-only": 1})
+        # Flags are sorted by name for stable diffs.
+        self.assertEqual([f["flag"] for f in data["flags"]],
+                         sorted(counts))
+        self.assertEqual(data["summary"], {
+            "total_flags": 4, "total_references": 7,
+            "single_reference_flags": 2, "expired_marker_files": 0})
+        self.assertEqual(data["filters"], {"min_references": 0, "exclude": []})
+        # Backwards-compatible top-level keys are still present.
+        self.assertEqual(data["min_references"], 0)
+        self.assertEqual(data["exclude"], [])
+        self.assertEqual(data["expired_markers"], {})
+
+    def test_json_respects_min_references(self):
+        proc, data = self.run_json(self.tree(), "--min-references", "2")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual({f["flag"] for f in data["flags"]}, {"hot", "warm"})
+        self.assertEqual(data["summary"]["total_references"], 5)
+        self.assertEqual(data["filters"]["min_references"], 2)
+
+    def test_json_respects_exclude(self):
+        proc, data = self.run_json(self.tree(), "--exclude", "tests/*")
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn("test-only", {f["flag"] for f in data["flags"]})
+        self.assertEqual(data["total_flags"], 3)
+        self.assertEqual(data["filters"]["exclude"], ["tests/*"])
+
+    def test_json_alias_matches_format_json(self):
+        root = self.tree()
+        a = subprocess.run([sys.executable, SCRIPT, root, "--format", "json"],
+                           capture_output=True, text=True)
+        b = subprocess.run([sys.executable, SCRIPT, root, "--json"],
+                           capture_output=True, text=True)
+        self.assertEqual(a.returncode, b.returncode)
+        self.assertEqual(json.loads(a.stdout), json.loads(b.stdout))
+
+    def test_json_empty_tree(self):
+        proc, data = self.run_json(make_tree({"app.py": "x = 1\n"}))
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(data["flags"], [])
+        self.assertEqual(data["summary"]["total_references"], 0)
+
+    def test_json_fail_on_expired_still_gates(self):
+        root = make_tree({"flags.py": "# expiry: 2020-01-01\nis_enabled('stale')\n"})
+        proc, data = self.run_json(root, "--fail-on-expired")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(data["summary"]["expired_marker_files"], 1)
+        self.assertTrue(data["expired_markers"])
+
+    def test_to_json_locations_capped_but_count_full(self):
+        result = flag_audit.audit(
+            make_tree({f"f{i}.py": "is_enabled('everywhere')\n" for i in range(25)}),
+            flag_audit.DEFAULT_PATTERNS)
+        data = json.loads(flag_audit.to_json(result))
+        self.assertEqual(data["flags"][0]["references"], 25)
+        self.assertEqual(len(data["flags"][0]["locations"]), 20)
+        self.assertEqual(data["summary"]["total_references"], 25)
