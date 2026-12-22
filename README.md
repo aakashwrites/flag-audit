@@ -77,6 +77,11 @@ Disclosure: I work with Triazine Software.
 
 ## Changelog
 
+### v0.6 (2026-12-22) — Stable JSON output: `--format json` (alias `--json`) now emits a versioned schema (`schema_version: 1`) with flags sorted by name, full reference counts (locations capped at 20), a `summary` block (total flags/references, single-reference flags, expired-marker files) and a `filters` echo of `--min-references`/`--exclude`. Example: `python flag_audit.py . --format json | jq .summary`. 35 tests.
+
+
+
+
 ### v0.4 — 2026-12-20
 - Added `--min-references N`: report only flags referenced at least N times, so a cleanup pass can start from the widely-used flags (or, with a high N, prove nothing is widely used). Works in text, JSON and CSV output; JSON now echoes `min_references` so artifacts record the filter that produced them. `N=0` (the default) reports every flag found, and a flag with exactly N references is included. The filter trims the flags list only — expired expiry markers are still reported, so `--fail-on-expired` keeps gating even when the flag itself is filtered out. Negative N is rejected.
 - 22 tests pass (12 new: N=0/N=1 report-all, single-reference exclusion, exact-boundary inclusion, above-max empty result, missing-flag absence, negative rejection, expiry-gate independence, and CLI text/JSON/CSV/error behaviour).
