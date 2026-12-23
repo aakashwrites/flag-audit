@@ -313,7 +313,7 @@ class JsonFormatTests(unittest.TestCase):
         self.assertEqual(data["summary"], {
             "total_flags": 4, "total_references": 7,
             "single_reference_flags": 2, "expired_marker_files": 0})
-        self.assertEqual(data["filters"], {"min_references": 0, "exclude": []})
+        self.assertEqual(data["filters"], {"min_references": 0, "exclude": [], "sort_by": "name"})
         # Backwards-compatible top-level keys are still present.
         self.assertEqual(data["min_references"], 0)
         self.assertEqual(data["exclude"], [])
@@ -363,3 +363,69 @@ class JsonFormatTests(unittest.TestCase):
         self.assertEqual(data["flags"][0]["references"], 25)
         self.assertEqual(len(data["flags"][0]["locations"]), 20)
         self.assertEqual(data["summary"]["total_references"], 25)
+
+
+class SortByTests(unittest.TestCase):
+    """v0.7: --sort-by references (most-referenced first, ties by name)."""
+
+    def tree(self):
+        # zeta: 3 references, alpha: 2, beta: 2, gamma: 1
+        return make_tree({
+            "a.py": "is_enabled('zeta')\nis_enabled('alpha')\nis_enabled('beta')\nis_enabled('gamma')\n",
+            "b.py": "feature_flag('zeta')\nfeature_flag('alpha')\nfeature_flag('beta')\n",
+            "c.py": "flags.get('zeta')\n",
+        })
+
+    def order(self, result):
+        return [f["flag"] for f in result["flags"]]
+
+    def test_default_is_name_order(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS)
+        self.assertEqual(self.order(result), ["alpha", "beta", "gamma", "zeta"])
+        self.assertEqual(result["sort_by"], "name")
+
+    def test_references_order_with_name_tiebreak(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  sort_by="references")
+        # zeta(3) first; alpha/beta tie at 2 broken by name; gamma(1) last.
+        self.assertEqual(self.order(result), ["zeta", "alpha", "beta", "gamma"])
+
+    def test_invalid_sort_by_rejected(self):
+        with self.assertRaises(ValueError):
+            flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS, sort_by="age")
+
+    def test_sort_composes_with_min_references(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  min_references=2, sort_by="references")
+        self.assertEqual(self.order(result), ["zeta", "alpha", "beta"])
+
+    def test_cli_sort_by_text_json_csv(self):
+        root = self.tree()
+        proc = subprocess.run([sys.executable, SCRIPT, root, "--sort-by", "references"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        lines = [l for l in proc.stdout.splitlines() if l.startswith("- ")]
+        self.assertTrue(lines[0].startswith("- zeta: 3"))
+        proc = subprocess.run([sys.executable, SCRIPT, root, "--sort-by", "references",
+                               "--format", "json"], capture_output=True, text=True)
+        data = json.loads(proc.stdout)
+        self.assertEqual([f["flag"] for f in data["flags"]],
+                         ["zeta", "alpha", "beta", "gamma"])
+        self.assertEqual(data["filters"]["sort_by"], "references")
+        proc = subprocess.run([sys.executable, SCRIPT, root, "--sort-by", "references",
+                               "--format", "csv"], capture_output=True, text=True)
+        rows = proc.stdout.strip().splitlines()
+        self.assertTrue(rows[1].startswith("zeta,3,"))
+        self.assertTrue(rows[4].startswith("gamma,1,"))
+
+    def test_cli_invalid_sort_by_errors(self):
+        proc = subprocess.run([sys.executable, SCRIPT, self.tree(), "--sort-by", "age"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+
+    def test_sort_does_not_change_expiry_gate(self):
+        root = make_tree({"flags.py": "# expiry: 2020-01-01\nis_enabled('old')\n"})
+        proc = subprocess.run([sys.executable, SCRIPT, root, "--sort-by", "references",
+                               "--fail-on-expired"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FAIL", proc.stdout)

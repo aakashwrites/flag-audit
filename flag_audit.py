@@ -13,6 +13,7 @@ Usage:
     python3 flag_audit.py ./src --patterns "flags.is_enabled,feature_flag"
     python3 flag_audit.py ./src --min-references 3
     python3 flag_audit.py ./src --exclude "tests/*" --exclude "*/fixtures/*"
+    python3 flag_audit.py ./src --sort-by references
 
 --format json emits a stable machine-readable report (schema_version 1):
 each flag with its full reference count and up to 20 locations, plus
@@ -25,6 +26,12 @@ the scan root (repeat the flag for several patterns). Excluded files are
 skipped entirely: their flag references do not count and their expiry
 markers do not gate --fail-on-expired. Use it to keep test fixtures and
 vendored code from inflating reference counts.
+
+--sort-by references orders flags most-referenced first (ties broken by
+name, so output stays deterministic); --sort-by name (the default) keeps
+the alphabetical order earlier versions used, so existing diffs and JSON
+consumers see no change unless they opt in. Sorting applies identically
+to text, JSON and CSV output, and JSON echoes it in filters.sort_by.
 
 No dependencies beyond the Python 3 standard library.
 """
@@ -77,7 +84,7 @@ def _excluded(path, root, exclude):
                for pat in exclude)
 
 
-def audit(root, patterns, min_references=0, exclude=()):
+def audit(root, patterns, min_references=0, exclude=(), sort_by="name"):
     """Scan root and report flags referenced at least min_references times.
 
     min_references=0 (the default) reports every flag found: a flag only
@@ -90,9 +97,15 @@ def audit(root, patterns, min_references=0, exclude=()):
     are skipped entirely: neither their references nor their expiry
     markers are counted, unlike min_references which hides flags but
     keeps the expiry gate.
+
+    sort_by="name" (default) orders flags alphabetically, as before.
+    sort_by="references" orders most-referenced first, ties by name,
+    which surfaces the flags whose removal would touch the most code.
     """
     if min_references < 0:
         raise ValueError("min_references must be >= 0")
+    if sort_by not in ("name", "references"):
+        raise ValueError("sort_by must be 'name' or 'references'")
     compiled = [re.compile(p) for p in patterns]
     refs = defaultdict(set)
     expiries = {}
@@ -122,11 +135,13 @@ def audit(root, patterns, min_references=0, exclude=()):
             "locations": locations[:20],
             "single_reference": len(locations) == 1,
         })
+    if sort_by == "references":
+        report.sort(key=lambda f: (-f["references"], f["flag"]))
     expired = {p: [d for d in ds if d < today] for p, ds in expiries.items()}
     expired = {p: ds for p, ds in expired.items() if ds}
     return {"flags": report, "expired_markers": expired,
             "total_flags": len(report), "min_references": min_references,
-            "exclude": list(exclude)}
+            "exclude": list(exclude), "sort_by": sort_by}
 
 
 def to_json(result):
@@ -138,7 +153,9 @@ def to_json(result):
     (total reference count, single-reference flag count, expired-marker
     file count) and a filters block echoing the min_references/exclude
     filters the report was produced under, so a stored JSON artifact
-    says how it was filtered. Flags stay sorted by name; each flag's
+    says how it was filtered. Flags are sorted by name by default, or
+    most-referenced first with --sort-by references (v0.7, echoed as
+    filters.sort_by); each flag's
     "references" is the full count even though "locations" is capped
     at 20 entries.
     """
@@ -160,6 +177,7 @@ def to_json(result):
         "filters": {
             "min_references": result["min_references"],
             "exclude": list(result["exclude"]),
+            "sort_by": result.get("sort_by", "name"),
         },
     }
     return json.dumps(payload, indent=2)
@@ -191,6 +209,9 @@ def main():
                     help="Exit with code 1 when any expiry marker date has passed (for CI gates)")
     ap.add_argument("--min-references", type=int, default=0, metavar="N",
                     help="Only report flags referenced at least N times (default: 0, report all)")
+    ap.add_argument("--sort-by", choices=["name", "references"], default="name",
+                    help="Flag order: name (default, alphabetical) or references "
+                         "(most-referenced first, ties by name)")
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="Skip files whose path relative to the scan root matches GLOB "
                          "(repeatable, e.g. --exclude 'tests/*')")
@@ -199,7 +220,7 @@ def main():
         ap.error("--min-references must be >= 0")
     patterns = args.patterns.split(",") if args.patterns else DEFAULT_PATTERNS
     result = audit(args.root, patterns, min_references=args.min_references,
-                   exclude=args.exclude)
+                   exclude=args.exclude, sort_by=args.sort_by)
     failed = bool(args.fail_on_expired and result["expired_markers"])
     fmt = "json" if args.json else args.format
     if fmt == "json":
