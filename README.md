@@ -77,6 +77,10 @@ Disclosure: I work with Triazine Software.
 
 ## Changelog
 
+### v0.7 — 2026-12-23: --sort-by references
+
+Flags can now be ordered most-referenced first (--sort-by references, ties broken by name); --sort-by name remains the default. Applies to text, JSON and CSV output and composes with --min-references and --exclude. JSON echoes the choice as filters.sort_by (schema_version unchanged). 42 tests.
+
 ### v0.6 (2026-12-22) — Stable JSON output: `--format json` (alias `--json`) now emits a versioned schema (`schema_version: 1`) with flags sorted by name, full reference counts (locations capped at 20), a `summary` block (total flags/references, single-reference flags, expired-marker files) and a `filters` echo of `--min-references`/`--exclude`. Example: `python flag_audit.py . --format json | jq .summary`. 35 tests.
 
 
