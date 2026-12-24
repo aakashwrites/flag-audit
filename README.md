@@ -122,3 +122,8 @@ files are skipped entirely — unlike `--min-references`, their expiry
 markers no longer gate `--fail-on-expired` either. 28 tests pass
 (6 new for exclude matching, expiry interaction, and the CLI).
 
+
+
+### v0.8 — `--only-stale-days N`
+
+Reports only flags whose earliest expiry marker in any referencing file is on or before today + N days (inclusive cutoff). Flags with no expiry marker, or whose earliest marker is later than the cutoff, are hidden; when markers differ across files, the earliest marker wins. JSON output adds `expiry_dates` and `earliest_expiry` per flag and `filters.only_stale_days`. `expired_markers` and `--fail-on-expired` are unchanged, and the filter composes with `--min-references`, `--exclude` and `--sort-by`. 49 tests pass.
