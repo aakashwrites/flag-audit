@@ -313,7 +313,7 @@ class JsonFormatTests(unittest.TestCase):
         self.assertEqual(data["summary"], {
             "total_flags": 4, "total_references": 7,
             "single_reference_flags": 2, "expired_marker_files": 0})
-        self.assertEqual(data["filters"], {"min_references": 0, "exclude": [], "sort_by": "name"})
+        self.assertEqual(data["filters"], {"min_references": 0, "exclude": [], "sort_by": "name", "only_stale_days": None})
         # Backwards-compatible top-level keys are still present.
         self.assertEqual(data["min_references"], 0)
         self.assertEqual(data["exclude"], [])
@@ -429,3 +429,91 @@ class SortByTests(unittest.TestCase):
                                "--fail-on-expired"], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("FAIL", proc.stdout)
+
+
+class OnlyStaleDaysTests(unittest.TestCase):
+    """v0.8: --only-stale-days N keeps expired / due-within-N-days flags."""
+
+    TODAY = flag_audit.date(2026, 12, 24)
+
+    def tree(self):
+        return make_tree({
+            "a.py": "# expiry: 2026-12-01\nis_enabled('already-expired')\n",
+            "b.py": "# remove-by: 2027-01-10\nis_enabled('due-soon')\n",
+            "c.py": "# expiry: 2027-01-23\nis_enabled('due-at-cutoff')\n",
+            "d.py": "# expiry: 2027-06-01\nis_enabled('due-later')\n",
+            "e.py": "is_enabled('no-marker')\n",
+        })
+
+    def names(self, result):
+        return {f["flag"] for f in result["flags"]}
+
+    def test_default_reports_all_with_expiry_fields(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  today=self.TODAY)
+        self.assertEqual(self.names(result), {"already-expired", "due-soon",
+                         "due-at-cutoff", "due-later", "no-marker"})
+        by_name = {f["flag"]: f for f in result["flags"]}
+        self.assertEqual(by_name["due-soon"]["earliest_expiry"], "2027-01-10")
+        self.assertIsNone(by_name["no-marker"]["earliest_expiry"])
+        self.assertEqual(result["only_stale_days"], None)
+
+    def test_within_30_days_includes_boundary_excludes_later_and_unmarked(self):
+        # Cutoff = 2026-12-24 + 30 days = 2027-01-23, inclusive.
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  only_stale_days=30, today=self.TODAY)
+        self.assertEqual(self.names(result),
+                         {"already-expired", "due-soon", "due-at-cutoff"})
+
+    def test_zero_days_means_expired_only(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  only_stale_days=0, today=self.TODAY)
+        self.assertEqual(self.names(result), {"already-expired"})
+        # expired_markers is independent of the filter.
+        self.assertTrue(result["expired_markers"])
+
+    def test_earliest_marker_across_files_wins(self):
+        root = make_tree({
+            "a.py": "# expiry: 2028-01-01\nis_enabled('shared')\n",
+            "b.py": "# expiry: 2020-01-01\nfeature_flag('shared')\n",
+        })
+        result = flag_audit.audit(root, flag_audit.DEFAULT_PATTERNS,
+                                  only_stale_days=0, today=self.TODAY)
+        self.assertEqual(self.names(result), {"shared"})
+        self.assertEqual(result["flags"][0]["expiry_dates"],
+                         ["2020-01-01", "2028-01-01"])
+
+    def test_negative_rejected(self):
+        with self.assertRaises(ValueError):
+            flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                             only_stale_days=-1, today=self.TODAY)
+
+    def test_cli_text_json_and_gate(self):
+        root = make_tree({
+            "a.py": "# expiry: 2020-01-01\nis_enabled('gone')\n",
+            "b.py": "# expiry: 2999-01-01\nis_enabled('future')\n",
+            "c.py": "is_enabled('unmarked')\n",
+        })
+        proc = subprocess.run([sys.executable, SCRIPT, root,
+                               "--only-stale-days", "0"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("gone", proc.stdout)
+        self.assertIn("earliest expiry: 2020-01-01", proc.stdout)
+        self.assertNotIn("future", proc.stdout)
+        self.assertNotIn("unmarked", proc.stdout)
+        proc = subprocess.run([sys.executable, SCRIPT, root,
+                               "--only-stale-days", "0", "--format", "json",
+                               "--fail-on-expired"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["filters"]["only_stale_days"], 0)
+        self.assertEqual([f["flag"] for f in data["flags"]], ["gone"])
+
+    def test_cli_negative_errors(self):
+        proc = subprocess.run([sys.executable, SCRIPT, self.tree(),
+                               "--only-stale-days", "-1"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--only-stale-days must be >= 0", proc.stderr)

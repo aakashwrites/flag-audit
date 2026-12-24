@@ -14,6 +14,7 @@ Usage:
     python3 flag_audit.py ./src --min-references 3
     python3 flag_audit.py ./src --exclude "tests/*" --exclude "*/fixtures/*"
     python3 flag_audit.py ./src --sort-by references
+    python3 flag_audit.py ./src --only-stale-days 30
 
 --format json emits a stable machine-readable report (schema_version 1):
 each flag with its full reference count and up to 20 locations, plus
@@ -33,6 +34,14 @@ the alphabetical order earlier versions used, so existing diffs and JSON
 consumers see no change unless they opt in. Sorting applies identically
 to text, JSON and CSV output, and JSON echoes it in filters.sort_by.
 
+--only-stale-days N (v0.8) reports only flags whose earliest expiry
+marker (in a file referencing the flag) falls on or before today + N
+days: already-expired flags plus flags due for removal within N days.
+Flags with no expiry marker, or only a later one, are hidden. It is a
+triage filter for cleanup sprints; expired_markers and
+--fail-on-expired are computed independently and unchanged. Every flag
+now also carries expiry_dates / earliest_expiry (additive JSON fields).
+
 No dependencies beyond the Python 3 standard library.
 """
 
@@ -45,7 +54,7 @@ import os
 import re
 import sys
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 DEFAULT_PATTERNS = [
     r"is_enabled\(\s*['\"]([\w.\-]+)['\"]",
@@ -84,7 +93,8 @@ def _excluded(path, root, exclude):
                for pat in exclude)
 
 
-def audit(root, patterns, min_references=0, exclude=(), sort_by="name"):
+def audit(root, patterns, min_references=0, exclude=(), sort_by="name",
+          only_stale_days=None, today=None):
     """Scan root and report flags referenced at least min_references times.
 
     min_references=0 (the default) reports every flag found: a flag only
@@ -106,6 +116,8 @@ def audit(root, patterns, min_references=0, exclude=(), sort_by="name"):
         raise ValueError("min_references must be >= 0")
     if sort_by not in ("name", "references"):
         raise ValueError("sort_by must be 'name' or 'references'")
+    if only_stale_days is not None and only_stale_days < 0:
+        raise ValueError("only_stale_days must be >= 0")
     compiled = [re.compile(p) for p in patterns]
     refs = defaultdict(set)
     expiries = {}
@@ -123,17 +135,29 @@ def audit(root, patterns, min_references=0, exclude=(), sort_by="name"):
                         expiries.setdefault(path, []).append(em.group(1))
         except OSError:
             continue
-    today = date.today().isoformat()
+    today_date = today or date.today()
+    today = today_date.isoformat()
+    cutoff = None
+    if only_stale_days is not None:
+        cutoff = (today_date + timedelta(days=only_stale_days)).isoformat()
     report = []
     for flag in sorted(refs):
         locations = sorted(refs[flag])
         if len(locations) < min_references:
+            continue
+        flag_files = {loc.rsplit(":", 1)[0] for loc in locations}
+        expiry_dates = sorted({d for f in flag_files
+                               for d in expiries.get(f, [])})
+        earliest = expiry_dates[0] if expiry_dates else None
+        if cutoff is not None and (earliest is None or earliest > cutoff):
             continue
         report.append({
             "flag": flag,
             "references": len(locations),
             "locations": locations[:20],
             "single_reference": len(locations) == 1,
+            "expiry_dates": expiry_dates,
+            "earliest_expiry": earliest,
         })
     if sort_by == "references":
         report.sort(key=lambda f: (-f["references"], f["flag"]))
@@ -141,7 +165,8 @@ def audit(root, patterns, min_references=0, exclude=(), sort_by="name"):
     expired = {p: ds for p, ds in expired.items() if ds}
     return {"flags": report, "expired_markers": expired,
             "total_flags": len(report), "min_references": min_references,
-            "exclude": list(exclude), "sort_by": sort_by}
+            "exclude": list(exclude), "sort_by": sort_by,
+            "only_stale_days": only_stale_days}
 
 
 def to_json(result):
@@ -178,6 +203,7 @@ def to_json(result):
             "min_references": result["min_references"],
             "exclude": list(result["exclude"]),
             "sort_by": result.get("sort_by", "name"),
+            "only_stale_days": result.get("only_stale_days"),
         },
     }
     return json.dumps(payload, indent=2)
@@ -212,15 +238,21 @@ def main():
     ap.add_argument("--sort-by", choices=["name", "references"], default="name",
                     help="Flag order: name (default, alphabetical) or references "
                          "(most-referenced first, ties by name)")
+    ap.add_argument("--only-stale-days", type=int, default=None, metavar="N",
+                    help="Only report flags whose earliest expiry marker is on or "
+                         "before today + N days (expired or due within N days)")
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="Skip files whose path relative to the scan root matches GLOB "
                          "(repeatable, e.g. --exclude 'tests/*')")
     args = ap.parse_args()
     if args.min_references < 0:
         ap.error("--min-references must be >= 0")
+    if args.only_stale_days is not None and args.only_stale_days < 0:
+        ap.error("--only-stale-days must be >= 0")
     patterns = args.patterns.split(",") if args.patterns else DEFAULT_PATTERNS
     result = audit(args.root, patterns, min_references=args.min_references,
-                   exclude=args.exclude, sort_by=args.sort_by)
+                   exclude=args.exclude, sort_by=args.sort_by,
+                   only_stale_days=args.only_stale_days)
     failed = bool(args.fail_on_expired and result["expired_markers"])
     fmt = "json" if args.json else args.format
     if fmt == "json":
@@ -230,9 +262,13 @@ def main():
         print(to_csv(result), end="")
         return 1 if failed else 0
     suffix = f" (min-references={args.min_references})" if args.min_references > 0 else ""
+    if args.only_stale_days is not None:
+        suffix += f" (only-stale-days={args.only_stale_days})"
     print(f"Feature flags found: {result['total_flags']}{suffix}")
     for item in result["flags"]:
         note = "  <- single reference, check if dead" if item["single_reference"] else ""
+        if item.get("earliest_expiry"):
+            note += f"  [earliest expiry: {item['earliest_expiry']}]"
         print(f"- {item['flag']}: {item['references']} reference(s){note}")
         for loc in item["locations"][:5]:
             print(f"    {loc}")
