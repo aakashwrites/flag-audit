@@ -517,3 +517,63 @@ class OnlyStaleDaysTests(unittest.TestCase):
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 2)
         self.assertIn("--only-stale-days must be >= 0", proc.stderr)
+
+
+class MarkdownFormatTests(unittest.TestCase):
+    """v0.9: --format markdown renders a PR-ready table."""
+
+    def tree(self):
+        return make_tree({
+            "a.py": "# expiry: 2020-01-01\nis_enabled('old-flag')\nis_enabled('old-flag')\n",
+            "b.py": "is_enabled('lonely')\n",
+        })
+
+    def test_table_rows_and_expiry(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS)
+        out = flag_audit.to_markdown(result)
+        self.assertIn("## Feature flags found: 2", out)
+        self.assertIn("| Flag | References |", out)
+        self.assertIn("`old-flag` | 2 | no | 2020-01-01", out)
+        self.assertIn("`lonely` | 1 | yes | -", out)
+
+    def test_expired_markers_section(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS)
+        out = flag_audit.to_markdown(result)
+        self.assertIn("### Expired expiry markers", out)
+        self.assertIn("2020-01-01", out)
+
+    def test_empty_report_still_renders(self):
+        result = flag_audit.audit(make_tree({"a.py": "x = 1\n"}),
+                                  flag_audit.DEFAULT_PATTERNS)
+        out = flag_audit.to_markdown(result)
+        self.assertIn("Feature flags found: 0", out)
+        self.assertIn("No flags matched", out)
+
+    def test_pipe_and_backtick_escaped(self):
+        result = {"flags": [{"flag": "a|b`c", "references": 1,
+                             "single_reference": True,
+                             "earliest_expiry": None,
+                             "locations": ["x|y.py:1"]}],
+                  "expired_markers": {}, "total_flags": 1}
+        out = flag_audit.to_markdown(result)
+        self.assertIn(r"a\|b\`c", out)
+        self.assertIn(r"x\|y.py:1", out)
+
+    def test_sort_and_filter_apply(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  sort_by="references", min_references=2)
+        out = flag_audit.to_markdown(result)
+        self.assertIn("old-flag", out)
+        self.assertNotIn("lonely", out)
+
+    def test_cli_markdown_and_gate(self):
+        root = self.tree()
+        proc = subprocess.run([sys.executable, SCRIPT, root,
+                               "--format", "markdown"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("| Flag |", proc.stdout)
+        proc = subprocess.run([sys.executable, SCRIPT, root,
+                               "--format", "markdown", "--fail-on-expired"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1)

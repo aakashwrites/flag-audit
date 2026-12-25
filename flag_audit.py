@@ -15,6 +15,7 @@ Usage:
     python3 flag_audit.py ./src --exclude "tests/*" --exclude "*/fixtures/*"
     python3 flag_audit.py ./src --sort-by references
     python3 flag_audit.py ./src --only-stale-days 30
+    python3 flag_audit.py ./src --format markdown > flags.md
 
 --format json emits a stable machine-readable report (schema_version 1):
 each flag with its full reference count and up to 20 locations, plus
@@ -41,6 +42,14 @@ Flags with no expiry marker, or only a later one, are hidden. It is a
 triage filter for cleanup sprints; expired_markers and
 --fail-on-expired are computed independently and unchanged. Every flag
 now also carries expiry_dates / earliest_expiry (additive JSON fields).
+
+--format markdown (v0.9) renders the same report as a GitHub-flavoured
+Markdown table (flag, references, single-reference marker, earliest
+expiry, first location) plus an expired-markers section, ready to paste
+into a pull-request comment, issue or cleanup-sprint note. Pipe and
+backtick characters in names/paths are escaped so the table cannot break.
+Ordering, filters and the --fail-on-expired exit code behave exactly as
+in the other formats.
 
 No dependencies beyond the Python 3 standard library.
 """
@@ -224,11 +233,51 @@ def to_csv(result):
     return buf.getvalue()
 
 
+
+def _md_escape(text):
+    """Escape characters that would break a Markdown table cell."""
+    return str(text).replace("\\", "\\\\").replace("|", "\\|").replace("`", "\\`").replace("\n", " ")
+
+
+def to_markdown(result):
+    """Render the audit result as a Markdown table for PRs/issues (v0.9).
+
+    One row per flag in the report's existing order (so --sort-by and the
+    filters apply unchanged), then an expired-markers section when any
+    exist. An empty report still renders the header and a "No flags"
+    line, so a pasted comment never looks like a failed run.
+    """
+    lines = [
+        f"## Feature flags found: {result['total_flags']}",
+        "",
+        "| Flag | References | Single reference | Earliest expiry | First location |",
+        "| --- | ---: | :---: | --- | --- |",
+    ]
+    if not result["flags"]:
+        lines.append("| _No flags matched._ |  |  |  |  |")
+    for item in result["flags"]:
+        lines.append(
+            "| `{flag}` | {refs} | {single} | {expiry} | `{loc}` |".format(
+                flag=_md_escape(item["flag"]),
+                refs=item["references"],
+                single="yes" if item["single_reference"] else "no",
+                expiry=item.get("earliest_expiry") or "-",
+                loc=_md_escape(item["locations"][0]) if item["locations"] else "-",
+            ))
+    if result["expired_markers"]:
+        lines += ["", "### Expired expiry markers", ""]
+        for path in sorted(result["expired_markers"]):
+            dates = ", ".join(result["expired_markers"][path])
+            lines.append(f"- `{_md_escape(path)}`: {dates}")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser(description="Audit feature-flag references in a codebase.")
     ap.add_argument("root", nargs="?", default=".", help="Directory to scan (default: current directory)")
-    ap.add_argument("--format", choices=["text", "json", "csv"], default="text",
-                    help="Output format: text (default), json, or csv (one row per flag)")
+    ap.add_argument("--format", choices=["text", "json", "csv", "markdown"], default="text",
+                    help="Output format: text (default), json, csv (one row per flag), "
+                         "or markdown (table for PRs/issues)")
     ap.add_argument("--json", action="store_true", help="Emit JSON instead of text (alias for --format json)")
     ap.add_argument("--patterns", help="Comma-separated regex patterns with one capture group for the flag name")
     ap.add_argument("--fail-on-expired", action="store_true",
@@ -260,6 +309,9 @@ def main():
         return 1 if failed else 0
     if fmt == "csv":
         print(to_csv(result), end="")
+        return 1 if failed else 0
+    if fmt == "markdown":
+        print(to_markdown(result), end="")
         return 1 if failed else 0
     suffix = f" (min-references={args.min_references})" if args.min_references > 0 else ""
     if args.only_stale_days is not None:
