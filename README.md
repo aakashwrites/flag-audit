@@ -127,3 +127,7 @@ markers no longer gate `--fail-on-expired` either. 28 tests pass
 ### v0.8 — `--only-stale-days N`
 
 Reports only flags whose earliest expiry marker in any referencing file is on or before today + N days (inclusive cutoff). Flags with no expiry marker, or whose earliest marker is later than the cutoff, are hidden; when markers differ across files, the earliest marker wins. JSON output adds `expiry_dates` and `earliest_expiry` per flag and `filters.only_stale_days`. `expired_markers` and `--fail-on-expired` are unchanged, and the filter composes with `--min-references`, `--exclude` and `--sort-by`. 49 tests pass.
+
+
+### v0.9 — `--format markdown`
+Cleanup decisions rarely happen in a terminal. They happen in a pull request or an issue, where someone has to agree which flags die this sprint. `--format markdown` renders the report as a GitHub-flavoured Markdown table you can paste straight in: `python3 flag_audit.py ./src --format markdown > flags.md`. Filters/sort compose, expired markers get their own section, `--fail-on-expired` still exits 1, pipe/backtick characters are escaped, empty result renders a header with a "No flags matched" row. 55 tests pass.
