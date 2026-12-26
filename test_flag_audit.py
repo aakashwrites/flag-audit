@@ -313,7 +313,7 @@ class JsonFormatTests(unittest.TestCase):
         self.assertEqual(data["summary"], {
             "total_flags": 4, "total_references": 7,
             "single_reference_flags": 2, "expired_marker_files": 0})
-        self.assertEqual(data["filters"], {"min_references": 0, "exclude": [], "sort_by": "name", "only_stale_days": None})
+        self.assertEqual(data["filters"], {"min_references": 0, "exclude": [], "sort_by": "name", "only_stale_days": None, "owners": []})
         # Backwards-compatible top-level keys are still present.
         self.assertEqual(data["min_references"], 0)
         self.assertEqual(data["exclude"], [])
@@ -577,3 +577,60 @@ class MarkdownFormatTests(unittest.TestCase):
                                "--format", "markdown", "--fail-on-expired"],
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 1)
+
+
+class OwnerFilterTests(unittest.TestCase):
+    """v1.0: --owner NAME keeps flags with an owner marker in a referencing file."""
+
+    def tree(self):
+        return make_tree({
+            "pay.py": "# owner: payments-team\nis_enabled('new-checkout')\n",
+            "search.py": "# Owner: Search-Team\nis_enabled('beta-search')\n",
+            "misc.py": "is_enabled('unowned-flag')\n",
+        })
+
+    def names(self, result):
+        return {f["flag"] for f in result["flags"]}
+
+    def test_default_reports_all_with_owners_field(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS)
+        self.assertEqual(self.names(result),
+                         {"new-checkout", "beta-search", "unowned-flag"})
+        by = {f["flag"]: f for f in result["flags"]}
+        self.assertEqual(by["new-checkout"]["owners"], ["payments-team"])
+        self.assertEqual(by["unowned-flag"]["owners"], [])
+        self.assertEqual(result["owners"], [])
+
+    def test_owner_filter_case_insensitive_and_hides_unowned(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  owners=["PAYMENTS-TEAM"])
+        self.assertEqual(self.names(result), {"new-checkout"})
+
+    def test_multiple_owners_union(self):
+        result = flag_audit.audit(self.tree(), flag_audit.DEFAULT_PATTERNS,
+                                  owners=["payments-team", "search-team"])
+        self.assertEqual(self.names(result), {"new-checkout", "beta-search"})
+
+    def test_unknown_owner_empty_and_gate_unchanged(self):
+        root = make_tree({"a.py": "# owner: team-a\n# expiry: 2020-01-01\nis_enabled('old')\n"})
+        result = flag_audit.audit(root, flag_audit.DEFAULT_PATTERNS,
+                                  owners=["nobody"])
+        self.assertEqual(result["flags"], [])
+        self.assertTrue(result["expired_markers"])
+
+    def test_cli_owner_text_and_json(self):
+        root = self.tree()
+        proc = subprocess.run([sys.executable, SCRIPT, root,
+                               "--owner", "payments-team"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("owner=payments-team", proc.stdout)
+        self.assertIn("[owner: payments-team]", proc.stdout)
+        self.assertNotIn("unowned-flag", proc.stdout)
+        proc = subprocess.run([sys.executable, SCRIPT, root,
+                               "--owner", "search-team", "--format", "json"],
+                              capture_output=True, text=True)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["filters"]["owners"], ["search-team"])
+        self.assertEqual([f["flag"] for f in data["flags"]], ["beta-search"])
+        self.assertEqual(data["flags"][0]["owners"], ["Search-Team"])

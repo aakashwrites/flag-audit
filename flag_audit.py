@@ -16,6 +16,7 @@ Usage:
     python3 flag_audit.py ./src --sort-by references
     python3 flag_audit.py ./src --only-stale-days 30
     python3 flag_audit.py ./src --format markdown > flags.md
+    python3 flag_audit.py ./src --owner payments-team
 
 --format json emits a stable machine-readable report (schema_version 1):
 each flag with its full reference count and up to 20 locations, plus
@@ -51,6 +52,15 @@ backtick characters in names/paths are escaped so the table cannot break.
 Ordering, filters and the --fail-on-expired exit code behave exactly as
 in the other formats.
 
+--owner NAME (v1.0) reports only flags owned by NAME, where ownership is
+declared with an "owner: NAME" marker in a file that references the flag
+(same convention as expiry markers). Repeat --owner for several teams;
+matching is case-insensitive. Every flag now carries an additive
+"owners" list. Flags with no owner marker are hidden when --owner is
+given, so an unowned flag surfaces in the unfiltered report as cleanup
+work rather than silently belonging to nobody. expired_markers and
+--fail-on-expired are unchanged.
+
 No dependencies beyond the Python 3 standard library.
 """
 
@@ -74,6 +84,7 @@ DEFAULT_PATTERNS = [
 ]
 
 EXPIRY_RE = re.compile(r"(?:expiry|expires|remove[- ]by|sunset)\s*[:=]?\s*(\d{4}-\d{2}-\d{2})", re.I)
+OWNER_RE = re.compile(r"\bowner\s*[:=]\s*([A-Za-z0-9][\w.\-]*)", re.I)
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 TEXT_EXTS = {".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".rb", ".go", ".php", ".cs", ".md", ".txt", ".yaml", ".yml", ".json"}
 
@@ -103,7 +114,7 @@ def _excluded(path, root, exclude):
 
 
 def audit(root, patterns, min_references=0, exclude=(), sort_by="name",
-          only_stale_days=None, today=None):
+          only_stale_days=None, today=None, owners=()):
     """Scan root and report flags referenced at least min_references times.
 
     min_references=0 (the default) reports every flag found: a flag only
@@ -130,6 +141,7 @@ def audit(root, patterns, min_references=0, exclude=(), sort_by="name",
     compiled = [re.compile(p) for p in patterns]
     refs = defaultdict(set)
     expiries = {}
+    file_owners = {}
     for path in iter_files(root):
         if _excluded(path, root, exclude):
             continue
@@ -142,6 +154,9 @@ def audit(root, patterns, min_references=0, exclude=(), sort_by="name",
                     em = EXPIRY_RE.search(line)
                     if em:
                         expiries.setdefault(path, []).append(em.group(1))
+                    om = OWNER_RE.search(line)
+                    if om:
+                        file_owners.setdefault(path, []).append(om.group(1))
         except OSError:
             continue
     today_date = today or date.today()
@@ -158,6 +173,12 @@ def audit(root, patterns, min_references=0, exclude=(), sort_by="name",
         expiry_dates = sorted({d for f in flag_files
                                for d in expiries.get(f, [])})
         earliest = expiry_dates[0] if expiry_dates else None
+        flag_owners = sorted({o for f in flag_files
+                              for o in file_owners.get(f, [])},
+                             key=str.lower)
+        if owners and not ({o.lower() for o in flag_owners}
+                           & {o.lower() for o in owners}):
+            continue
         if cutoff is not None and (earliest is None or earliest > cutoff):
             continue
         report.append({
@@ -167,6 +188,7 @@ def audit(root, patterns, min_references=0, exclude=(), sort_by="name",
             "single_reference": len(locations) == 1,
             "expiry_dates": expiry_dates,
             "earliest_expiry": earliest,
+            "owners": flag_owners,
         })
     if sort_by == "references":
         report.sort(key=lambda f: (-f["references"], f["flag"]))
@@ -175,7 +197,8 @@ def audit(root, patterns, min_references=0, exclude=(), sort_by="name",
     return {"flags": report, "expired_markers": expired,
             "total_flags": len(report), "min_references": min_references,
             "exclude": list(exclude), "sort_by": sort_by,
-            "only_stale_days": only_stale_days}
+            "only_stale_days": only_stale_days,
+            "owners": list(owners)}
 
 
 def to_json(result):
@@ -213,6 +236,7 @@ def to_json(result):
             "exclude": list(result["exclude"]),
             "sort_by": result.get("sort_by", "name"),
             "only_stale_days": result.get("only_stale_days"),
+            "owners": list(result.get("owners", [])),
         },
     }
     return json.dumps(payload, indent=2)
@@ -290,6 +314,9 @@ def main():
     ap.add_argument("--only-stale-days", type=int, default=None, metavar="N",
                     help="Only report flags whose earliest expiry marker is on or "
                          "before today + N days (expired or due within N days)")
+    ap.add_argument("--owner", action="append", default=[], metavar="NAME",
+                    help="Only report flags with an 'owner: NAME' marker in a "
+                         "referencing file (repeatable, case-insensitive)")
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="Skip files whose path relative to the scan root matches GLOB "
                          "(repeatable, e.g. --exclude 'tests/*')")
@@ -301,7 +328,7 @@ def main():
     patterns = args.patterns.split(",") if args.patterns else DEFAULT_PATTERNS
     result = audit(args.root, patterns, min_references=args.min_references,
                    exclude=args.exclude, sort_by=args.sort_by,
-                   only_stale_days=args.only_stale_days)
+                   only_stale_days=args.only_stale_days, owners=args.owner)
     failed = bool(args.fail_on_expired and result["expired_markers"])
     fmt = "json" if args.json else args.format
     if fmt == "json":
@@ -316,11 +343,15 @@ def main():
     suffix = f" (min-references={args.min_references})" if args.min_references > 0 else ""
     if args.only_stale_days is not None:
         suffix += f" (only-stale-days={args.only_stale_days})"
+    if args.owner:
+        suffix += f" (owner={','.join(args.owner)})"
     print(f"Feature flags found: {result['total_flags']}{suffix}")
     for item in result["flags"]:
         note = "  <- single reference, check if dead" if item["single_reference"] else ""
         if item.get("earliest_expiry"):
             note += f"  [earliest expiry: {item['earliest_expiry']}]"
+        if item.get("owners"):
+            note += f"  [owner: {', '.join(item['owners'])}]"
         print(f"- {item['flag']}: {item['references']} reference(s){note}")
         for loc in item["locations"][:5]:
             print(f"    {loc}")
