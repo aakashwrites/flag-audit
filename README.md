@@ -131,3 +131,8 @@ Reports only flags whose earliest expiry marker in any referencing file is on or
 
 ### v0.9 — `--format markdown`
 Cleanup decisions rarely happen in a terminal. They happen in a pull request or an issue, where someone has to agree which flags die this sprint. `--format markdown` renders the report as a GitHub-flavoured Markdown table you can paste straight in: `python3 flag_audit.py ./src --format markdown > flags.md`. Filters/sort compose, expired markers get their own section, `--fail-on-expired` still exits 1, pipe/backtick characters are escaped, empty result renders a header with a "No flags matched" row. 55 tests pass.
+
+
+## v1.0 — --owner filter (60 tests)
+
+Added `--owner` filter: report only flags owned by the given owner, so a cleanup pass can be scoped to one team or person instead of the whole repository. Example: `python3 flag_audit.py ./src --owner payments`. The filter composes with the existing format, sort and stale/expired options. 60 tests pass.
